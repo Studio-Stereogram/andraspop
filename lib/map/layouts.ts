@@ -23,6 +23,8 @@ export interface TimelineBackground {
   type: "timeline";
   lanes: { y: number; h: number; label: string }[];
   ticks: { x: number; month: boolean; label: string }[];
+  /** Folded stretches with nothing on them: x, width and how much time each hides ("29 months"). */
+  breaks: { x: number; w: number; label: string }[];
   today: number;
   /** x of the Backlog column for undated items. */
   backlogX: number;
@@ -169,6 +171,12 @@ export function clusterLayout(input: Sized[], edges: MapEdge[], topics: Topic[])
 
 const DAY = 864e5;
 const TIMELINE_INTRO_GAP = 120;
+/** An empty stretch longer than this many days folds into a break, so years without entries don't take metres. */
+export const TIMELINE_FOLD_DAYS = 60;
+/** Days kept at full scale on each side of a fold, so the cards beside it keep their room. */
+const TIMELINE_FOLD_KEEP = 14;
+/** Width of a fold on the canvas. */
+export const TIMELINE_BREAK_W = 120;
 const ms = (d: string) => Date.parse(`${d}T00:00:00Z`);
 const LANES: [string, string][] = [
   ["youtube", "YouTube"],
@@ -182,6 +190,7 @@ const LANES: [string, string][] = [
 /**
  * Timeline: x = date (30px a day), one lane per platform, plus Ideas (videos without a platform yet), links/notes
  * and people; undated items in a Backlog. The intro stands before the first date, at the start of the story.
+ * Gaps of more than TIMELINE_FOLD_DAYS between dates (Today counts as one) fold into a fixed-width break.
  */
 export function timelineLayout(all: Sized[], today: string): Layout {
   const [intro, nodes] = splitIntro(all);
@@ -191,7 +200,22 @@ export function timelineLayout(all: Sized[], today: string): Layout {
   const times = dated.map((s) => ms(s.node.date)).concat(ms(today));
   const t0 = Math.min(...times) - 4 * DAY,
     t1 = Math.max(...times) + 5 * DAY;
-  const xOf = (t: number) => ((t - t0) / DAY) * PX;
+  const events = [...new Set(times)].sort((a, b) => a - b);
+  const folds: { from: number; to: number }[] = [];
+  for (let i = 1; i < events.length; i++)
+    if (events[i] - events[i - 1] > TIMELINE_FOLD_DAYS * DAY)
+      folds.push({ from: events[i - 1] + TIMELINE_FOLD_KEEP * DAY, to: events[i] - TIMELINE_FOLD_KEEP * DAY });
+  const xOf = (t: number) => {
+    let x = ((t - t0) / DAY) * PX;
+    for (const f of folds) {
+      if (t <= f.from) break;
+      const span = f.to - f.from;
+      const into = Math.min(t, f.to) - f.from;
+      x -= (into / DAY) * PX - (into / span) * TIMELINE_BREAK_W;
+    }
+    return x;
+  };
+  const folded = (t: number) => folds.some((f) => t > f.from && t < f.to);
   const backlogX = xOf(t1) + 120;
   const laneOf = ({ node }: Sized) => {
     if (node.type === "person") return "people";
@@ -236,20 +260,40 @@ export function timelineLayout(all: Sized[], today: string): Layout {
   // Left of the lane labels (which start at x −60), top-aligned with the first lane.
   if (intro) positions.set(intro.node.id, { x: -60 - TIMELINE_INTRO_GAP - intro.w, y: 0 });
 
+  // Month ticks carry the year on the first one, every January and the first one after a fold.
   const ticks: TimelineBackground["ticks"] = [];
+  let yearShown = false;
   for (let t = t0; t <= t1; t += DAY) {
+    if (folded(t)) {
+      yearShown = false;
+      continue;
+    }
     const dt = new Date(t);
-    if (dt.getUTCDay() === 1 || dt.getUTCDate() === 1)
-      ticks.push({
-        x: xOf(t),
-        month: dt.getUTCDate() === 1,
-        label: dt.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }),
-      });
+    const month = dt.getUTCDate() === 1;
+    if (dt.getUTCDay() !== 1 && !month) continue;
+    // A Monday right beside a month start would print over its label: the month tick stands for both.
+    const nextMonth = new Date(t + 3 * DAY).getUTCMonth() !== dt.getUTCMonth();
+    if (!month && (dt.getUTCDate() <= 4 || nextMonth)) continue;
+    const withYear = month && (!yearShown || dt.getUTCMonth() === 0);
+    if (month) yearShown = true;
+    ticks.push({
+      x: xOf(t),
+      month,
+      label: dt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: withYear ? "numeric" : undefined, timeZone: "UTC" }),
+    });
   }
+  const breaks = folds.map((f) => ({ x: xOf(f.from), w: TIMELINE_BREAK_W, label: foldLabel(f.to - f.from) }));
   return {
     positions,
-    background: { type: "timeline", lanes, ticks, today: xOf(ms(today)), backlogX, w: backlogX + NODE_WIDTH.video + 90, h: y },
+    background: { type: "timeline", lanes, ticks, breaks, today: xOf(ms(today)), backlogX, w: backlogX + NODE_WIDTH.video + 90, h: y },
   };
+}
+
+/** How long a fold hides, roughly: "5 months", "20 months", then years in halves ("2 years", "3.5 years"). */
+function foldLabel(span: number): string {
+  const months = Math.max(1, Math.round(span / DAY / 30.44));
+  if (months < 24) return `${months} month${months === 1 ? "" : "s"}`;
+  return `${Math.round(months / 6) / 2} years`;
 }
 
 export function computeLayout(view: View, nodes: Sized[], edges: MapEdge[], topics: Topic[], today: string): Layout {

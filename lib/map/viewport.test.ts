@@ -6,6 +6,7 @@ const bg = (w: number, h: number, today: number): TimelineBackground => ({
   type: "timeline",
   lanes: [],
   ticks: [],
+  breaks: [],
   today,
   backlogX: w - 400,
   w,

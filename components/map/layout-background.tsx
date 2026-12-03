@@ -56,6 +56,11 @@ export function LayoutBackground({ background }: { background: Background }) {
             <span>{t.label}</span>
           </div>
         ))}
+        {b.breaks.map((g) => (
+          <div key={g.x} className="mm-break" style={{ left: g.x, top: -34, width: g.w, height: b.h + 34 }}>
+            <span>{g.label}</span>
+          </div>
+        ))}
         <div className="mm-tick today" style={{ left: b.today, top: -34, height: b.h + 34 }}>
           <span>Today</span>
         </div>

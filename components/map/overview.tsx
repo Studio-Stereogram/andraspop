@@ -99,6 +99,9 @@ export function Overview({
           .map((t) => (
             <line key={t.x} className="mm-ov-tick" x1={mx(t.x)} x2={mx(t.x)} y1={0} y2={H} />
           ))}
+        {background.breaks.map((g) => (
+          <rect key={g.x} className="mm-ov-break" x={mx(g.x)} y={0} width={Math.max(2, g.w * sx)} height={H} />
+        ))}
         <line className="mm-ov-backlog" x1={mx(background.backlogX)} x2={mx(background.backlogX)} y1={0} y2={H} />
         {sized.map(({ node, w, h }) => {
           const p = positions.get(node.id);

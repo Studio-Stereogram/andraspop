@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import seed from "./__fixtures__/sample-map.json";
 import { NODE_HEIGHT_ESTIMATE, NODE_WIDTH } from "./constants";
 import { facing, link } from "./geometry";
-import { clusterLayout, layoutBounds, timelineLayout, type Sized } from "./layouts";
+import { clusterLayout, layoutBounds, TIMELINE_BREAK_W, timelineLayout, type Sized } from "./layouts";
 import { normalizeMap } from "./normalize";
 import type { Rect } from "./types";
 import { toPublicMap } from "./visibility";
@@ -78,9 +78,65 @@ describe("timelineLayout", () => {
   });
 
   it("marks month starts and today", () => {
-    expect(bg.ticks.some((t) => t.month && t.label === "1 Sept")).toBe(true);
+    expect(bg.ticks.some((t) => t.month && t.label.startsWith("1 Sept"))).toBe(true);
     expect(bg.today).toBeGreaterThan(layout.positions.get("v12")!.x);
     expect(layoutBounds(layout, sized)!.w).toBeGreaterThanOrEqual(bg.w);
+  });
+});
+
+describe("timeline folds", () => {
+  const at = (id: string, date: string): Sized => ({ ...sized[0], node: { ...sized[0].node, id, date } });
+  const pair = (gapDate: string, today = "2026-10-08") => {
+    const l = timelineLayout([at("a", "2022-02-15"), at("b", "2022-03-01"), at("c", gapDate)], today);
+    if (l.background?.type !== "timeline") throw new Error("expected timeline");
+    return { l, bg: l.background, x: (id: string) => l.positions.get(id)!.x };
+  };
+
+  it("keeps short gaps at full scale", () => {
+    const { bg, x } = pair("2022-04-12", "2022-04-20");
+    expect(bg.breaks).toEqual([]);
+    expect(x("b") - x("a")).toBe(14 * 30);
+    expect(x("c") - x("b")).toBe(42 * 30);
+  });
+
+  it("folds a long empty stretch into one fixed-width break, in order", () => {
+    const { bg, x } = pair("2025-09-17");
+    // 2022-03-01 → 2025-09-17 folds; 2025-09-17 → today (2026-10-08) folds too.
+    expect(bg.breaks).toHaveLength(2);
+    expect(bg.breaks[0].w).toBe(TIMELINE_BREAK_W);
+    expect(bg.breaks[0].label).toBe("3.5 years");
+    expect(x("b") - x("a")).toBe(14 * 30); // full scale before the fold
+    expect(x("c") - x("b")).toBe(28 * 30 + TIMELINE_BREAK_W); // 14 days each side, plus the break
+    expect(bg.breaks[0].x).toBeGreaterThan(x("b"));
+    expect(bg.breaks[0].x + bg.breaks[0].w).toBeLessThan(x("c"));
+    expect(bg.today).toBeGreaterThan(x("c"));
+  });
+
+  it("drops ticks inside a fold and puts the year on the first month after it", () => {
+    const { bg } = pair("2025-09-17");
+    const [f] = bg.breaks;
+    expect(bg.ticks.some((t) => t.x > f.x && t.x < f.x + f.w)).toBe(false);
+    const months = bg.ticks.filter((t) => t.month);
+    expect(months[0].label).toBe("1 Mar 2022");
+    expect(months.find((t) => t.x > f.x)!.label).toMatch(/2025$/);
+  });
+
+  it("leaves the year off month ticks within the same year", () => {
+    const months = pair("2022-04-12", "2022-04-20").bg.ticks.filter((t) => t.month).map((t) => t.label);
+    expect(months).toEqual(["1 Mar 2022", "1 Apr"]);
+  });
+
+  it("skips Mondays that would print over a month start", () => {
+    const { bg } = pair("2022-04-12", "2022-05-20");
+    const labels = bg.ticks.map((t) => t.label);
+    expect(labels).toContain("1 May");
+    expect(labels).not.toContain("2 May"); // a Monday, a day after the month starts
+    expect(labels).not.toContain("28 Feb"); // a Monday, a day before
+    expect(labels).toContain("9 May");
+  });
+
+  it("names how long a fold hides", () => {
+    expect(pair("2022-09-01", "2022-09-10").bg.breaks[0].label).toBe("5 months");
   });
 });
 
